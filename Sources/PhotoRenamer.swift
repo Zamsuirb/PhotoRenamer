@@ -20,8 +20,9 @@ enum NamingMode: String, CaseIterable, Identifiable {
 }
 
 enum RenameError: Error {
-    case edited       // photo modifiée (filtre, recadrage) : on la saute pour ne rien perdre
-    case noResource
+    case edited(String)       // photo modifiée (filtre, recadrage) : on la saute pour ne rien perdre
+    case noResource(String)
+    case step(String, Error)  // échec à une étape précise
 }
 
 // MARK: - Interface
@@ -86,7 +87,7 @@ struct ContentView: View {
                 }
 
                 if !status.isEmpty {
-                    Section("Résultat") { Text(status) }
+                    Section("Résultat") { Text(status).textSelection(.enabled) }
                 }
             }
             .navigationTitle("Photo Renamer")
@@ -114,6 +115,7 @@ struct ContentView: View {
 
         var done: [PHAsset] = []
         var skipped = 0
+        var reasons: [String] = []
         var counter = startNumber
 
         for asset in assets {
@@ -123,22 +125,25 @@ struct ContentView: View {
                 counter += 1
             } catch {
                 skipped += 1
+                reasons.append(describe(error))
             }
         }
 
         guard !done.isEmpty else {
-            status = "Aucune photo renommée (\(skipped) ignorée(s) : modifiées ou illisibles)."
+            status = "Aucune photo renommée (\(skipped) ignorée(s)).\n"
+                + reasons.prefix(3).joined(separator: "\n")
             return
         }
 
         // On ne supprime les originaux qu'une fois toutes les copies créées.
         let toDelete = done
+        let firstReason = reasons.first ?? ""
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.deleteAssets(toDelete as NSArray)
             }
             status = "\(done.count) renommée(s)."
-                + (skipped > 0 ? " \(skipped) ignorée(s) (modifiées ou illisibles)." : "")
+                + (skipped > 0 ? " \(skipped) ignorée(s) : \(firstReason)" : "")
             items = []
         } catch {
             status = "Copies créées, mais suppression des originaux refusée : tu as maintenant des doublons à supprimer."
@@ -156,18 +161,36 @@ struct ContentView: View {
         }
     }
 
+    func describe(_ error: Error) -> String {
+        if let e = error as? RenameError {
+            switch e {
+            case .edited(let info):
+                return "photo détectée comme modifiée. Ressources : \(info)"
+            case .noResource(let info):
+                return "aucune ressource utilisable. Ressources : \(info)"
+            case .step(let name, let inner):
+                return "échec à l'étape « \(name) » : \(describe(inner))"
+            }
+        }
+        let ns = error as NSError
+        return "\(ns.domain) \(ns.code) : \(ns.localizedDescription)"
+    }
+
     /// Recrée l'élément dans la photothèque avec un nouveau nom de fichier d'origine.
     func duplicate(_ asset: PHAsset, as baseFileName: String) async throws {
         let resources = PHAssetResource.assetResources(for: asset)
+        let info = resources
+            .map { "\($0.type.rawValue)=\($0.originalFilename)" }
+            .joined(separator: ", ")
 
         // Photo modifiée : la recréer ferait perdre les retouches. On la saute.
         if resources.contains(where: {
             $0.type == .adjustmentData || $0.type == .fullSizePhoto || $0.type == .fullSizeVideo
-        }) { throw RenameError.edited }
+        }) { throw RenameError.edited(info) }
 
         let wanted: [PHAssetResourceType] = [.photo, .video, .pairedVideo] // pairedVideo = Live Photo
         let selected = resources.filter { wanted.contains($0.type) }
-        guard !selected.isEmpty else { throw RenameError.noResource }
+        guard !selected.isEmpty else { throw RenameError.noResource(info) }
 
         var files: [(resource: PHAssetResource, url: URL, filename: String)] = []
         defer { files.forEach { try? FileManager.default.removeItem(at: $0.url) } }
@@ -179,21 +202,29 @@ struct ContentView: View {
                 .appendingPathExtension(ext)
             let opts = PHAssetResourceRequestOptions()
             opts.isNetworkAccessAllowed = true // télécharge depuis iCloud si besoin
-            try await write(r, to: tmp, options: opts)
+            do {
+                try await write(r, to: tmp, options: opts)
+            } catch {
+                throw RenameError.step("copie de la ressource \(r.type.rawValue)", error)
+            }
             files.append((r, tmp, ext.isEmpty ? baseFileName : "\(baseFileName).\(ext)"))
         }
 
         let toAdd = files
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            for f in toAdd {
-                let o = PHAssetResourceCreationOptions()
-                o.originalFilename = f.filename
-                request.addResource(with: f.resource.type, fileURL: f.url, options: o)
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                for f in toAdd {
+                    let o = PHAssetResourceCreationOptions()
+                    o.originalFilename = f.filename
+                    request.addResource(with: f.resource.type, fileURL: f.url, options: o)
+                }
+                request.creationDate = asset.creationDate
+                request.location = asset.location
+                request.isFavorite = asset.isFavorite
             }
-            request.creationDate = asset.creationDate
-            request.location = asset.location
-            request.isFavorite = asset.isFavorite
+        } catch {
+            throw RenameError.step("création de la copie", error)
         }
     }
 
