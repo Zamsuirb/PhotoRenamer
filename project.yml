@@ -1,0 +1,23 @@
+name: PhotoRenamer
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  PhotoRenamer:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.simpletechnician.photorenamer
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Photo Renamer
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Pour choisir et renommer tes photos."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Pour enregistrer les photos renommées."
